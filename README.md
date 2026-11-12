@@ -1,8 +1,8 @@
 # Seller Shield
 
-**AI-assisted fraud screening and dispute support for small online sellers, built on the PayPal sandbox.**
+**AI-assisted order screening and dispute support for small online sellers, built on the PayPal sandbox.**
 
-Seller Shield was built for the PayPal AI Hackathon on Devpost. It helps a small seller decide which orders to trust before shipping, and (in the dispute workflow) helps them respond when a buyer opens a dispute. A person always makes the final call: the AI recommends, the seller approves, and only then does money move.
+Seller Shield was built for the PayPal AI Hackathon on Devpost. It helps a small seller review orders before capturing payment and prepare a response when a buyer opens a dispute. The AI makes recommendations only; the seller makes the decisions.
 
 > Seller Shield is an independent hackathon project. It is not made by or affiliated with PayPal. It runs only against the PayPal **sandbox** (test money, test accounts).
 
@@ -16,18 +16,19 @@ Small sellers do not have a fraud team. They have to guess which orders are risk
 
 ## What it does
 
-### 1. Order screening (fraud and scam detection)
+### 1. Order screening
 
-- Creates a real order in the PayPal sandbox through the Orders API.
-- Scores each order from 0 to 100 using transparent rules (see [Risk rules](#risk-rules)) and shows a risk meter and the exact rules that fired.
-- Sends the order and the triggered rules to Google Gemini, which writes a short plain-English explanation and recommends **approve**, **review**, or **hold**.
-- The seller reviews the queue and clicks **Approve order** or **Hold order**.
-- Approving an order captures the payment through the PayPal Orders API (once the buyer has approved it on PayPal).
-- The system only learns what "normal" looks like from the seller's seed history and orders the seller has approved, so suspicious orders cannot teach it that they are normal.
+- The seller enters an amount and item, and the app creates a PayPal sandbox order.
+- The buyer opens the checkout link and approves the payment with a sandbox Personal account. Seller Shield then reads the buyer and shipping details from PayPal and scores the order from 0 to 100.
+- The dashboard displays a risk meter, the rules that fired, and a Gemini-generated explanation and recommendation: **approve**, **review**, or **hold**.
+- The seller can approve or hold the order. Approval attempts to capture payment through PayPal; the app can retry capture if needed.
+- The baseline is four simulated sample orders. Only those and orders the seller approves are used as trusted history for later scoring.
 
 ### 2. Dispute evidence builder
 
-[TEAMMATE: describe the dispute workflow here once it is built. Suggested points: how a test dispute is created or simulated in the sandbox, which Disputes API calls are used (get dispute, provide evidence), what the AI-generated evidence packet contains (summary, timeline, key facts, draft reply), and how the seller reviews and submits it. Delete this paragraph when done.]
+The **Disputes** page loads disputes from the PayPal sandbox and matches them to Seller Shield orders when possible. For an actionable dispute, the seller can build an evidence packet with a summary, key facts, timeline, and editable draft reply. Gemini drafts the summary and reply; the seller reviews and edits them before submitting. Depending on the dispute stage, the app sends a message to the buyer or submits requested fulfillment evidence through PayPal.
+
+**Demo warning:** the sandbox does not provide shipping or chat history. Seller Shield generates simulated tracking events and messages for the evidence packet. Do not treat simulated tracking or chat as real evidence.
 
 ---
 
@@ -37,14 +38,14 @@ The PayPal sandbox does not provide real buyer locations, order history, shippin
 
 | Part | Status |
 |---|---|
-| PayPal authentication, order creation, buyer approval, and payment capture | **Real** (PayPal sandbox APIs) |
-| AI explanations and recommendations | **Real** (Google Gemini API) |
-| Buyer country and ship-to country | **Simulated** (entered in the form) |
-| Past sales used as the seller's "normal" history | **Simulated** (4 seed orders in `server.js`) |
-| Distance between countries | **Approximate** (country-center coordinates, not real addresses) |
-| Dispute data, tracking info, and chat history | [TEAMMATE: state which parts are real sandbox data and which are simulated] |
+| PayPal authentication, order creation, buyer approval, payment capture, and dispute records | **Real PayPal sandbox API calls** (test accounts and test money) |
+| Buyer and shipping countries on paid orders | **Read from the sandbox buyer/order** |
+| AI explanations, recommendations, summaries, and draft replies | **Google Gemini API** (rule-based fallback if unavailable) |
+| Seller's initial order history | **Simulated** (4 sample orders in `server.js`) |
+| Shipping tracking and buyer-seller chat used in dispute packets | **Simulated** (`data/mockContext.js`) |
+| Distance between countries | **Approximate** (country-center coordinates, not actual addresses) |
 
-Orders are stored in memory, so they reset when the server restarts.
+Orders are saved locally in `data/orders.json` and loaded when the server starts. The file is ignored by Git. The four sample history orders are recreated on startup.
 
 ---
 
@@ -68,9 +69,10 @@ The scoring is rule-based on purpose. The rules decide the score, so it is predi
 ## How the AI is used
 
 - **Model:** Google Gemini, configured with the `GEMINI_MODEL` environment variable (default `gemini-3.1-flash-lite`).
-- **Input:** only the order amount, the two countries, and the list of triggered rules.
-- **Output:** a short explanation and a recommendation (`approve`, `review`, or `hold`).
-- **Safeguards:** the prompt tells the model to use only the data provided and never to describe any country or nationality as high-risk or associated with fraud. The AI cannot approve, hold, or capture anything. If the AI call fails or times out (20 seconds), the app falls back to a rule-based summary and labels it as such.
+- **Order screening input:** order amount, buyer and shipping countries, and the score and triggered rules.
+- **Dispute drafting input:** dispute details and buyer message, plus linked order details and the simulated shipping and chat context when available.
+- **Output:** an order explanation and recommendation, or a dispute summary and draft reply.
+- **Safeguards:** prompts direct Gemini to use only provided facts and not to characterize a country or nationality as suspicious. The AI cannot approve, hold, capture, or submit a response. If an AI call fails, the app uses a rule-based fallback and labels it.
 
 ---
 
@@ -78,33 +80,34 @@ The scoring is rule-based on purpose. The rules decide the score, so it is predi
 
 - Node.js and Express (backend)
 - Plain HTML, CSS, and JavaScript (frontend, no build step)
-- PayPal REST APIs in the sandbox: OAuth2, Orders v2 (create and capture) [TEAMMATE: add Disputes API if used]
+- PayPal REST APIs in the sandbox: OAuth2, Orders v2, and Disputes API
 - Google Gemini API (generateContent)
 
 ## Project structure
 
 ```
-server.js            Express server, PayPal calls, risk scoring, order routes
-ai.js                Gemini explanation with timeout and fallback
-public/index.html    Orders dashboard
-public/styles.css    Shared styles
-.env.example         Names of the environment variables to set
-LICENSE              MIT license
+server.js              Express server, PayPal API calls, scoring, and routes
+ai.js                  Gemini order explanations and recommendations
+evidence.js            Dispute evidence packet and Gemini draft generation
+data/mockContext.js    Simulated shipping and chat for dispute demos
+data/orders.json       Locally saved orders (created at runtime; Git-ignored)
+public/index.html      Orders dashboard
+public/disputes.html   Dispute dashboard
+public/styles.css      Shared styles
+.env.example           Environment variable template
 ```
-
-[TEAMMATE: add `evidence.js`, `public/disputes.html`, and any data files here.]
 
 ---
 
 ## Run it locally
 
-**Requirements:** Node.js 18 or newer, a PayPal developer account (free), and a Gemini API key (free tier available).
+**Requirements:** Node.js 18 or newer and PayPal sandbox credentials. A Gemini API key enables AI-generated text; without it, the app uses its rule-based fallback.
 
 ### 1. Get the code and install
 
 ```bash
-git clone [YOUR REPO URL]
-cd [YOUR REPO FOLDER]
+git clone https://github.com/zysahidulla/hackathon-app.git
+cd hackathon-app
 npm install
 ```
 
@@ -122,14 +125,11 @@ npm install
 
 ### 3. Configure the environment
 
-Copy the example file and fill in your values:
+Copy `.env.example` to `.env` and add your PayPal sandbox credentials. Add a Gemini key if you want AI-generated explanations and drafts.
 
-```bash
-# macOS / Linux
-cp .env.example .env
-
-# Windows (Command Prompt or PowerShell)
-copy .env.example .env
+```powershell
+# Windows PowerShell
+Copy-Item .env.example .env
 ```
 
 `.env`:
@@ -141,7 +141,7 @@ GEMINI_API_KEY=your_gemini_key
 GEMINI_MODEL=gemini-3.1-flash-lite
 ```
 
-`.env` is listed in `.gitignore`. Never commit it.
+`GEMINI_API_KEY` and `GEMINI_MODEL` are optional; `GEMINI_MODEL` defaults to `gemini-3.1-flash-lite`. `.env` is listed in `.gitignore`. Never commit credentials.
 
 ### 4. Start the server
 
@@ -155,32 +155,37 @@ Open **http://localhost:3000**.
 
 ## Try it
 
-1. **Typical order:** click **Typical order**, then **Create and score order**. Buyer in PH, shipping to PH, $30 should score low.
-2. **Suspicious order:** click **Suspicious order**, then create it. A $500 order from NG shipping to PH should score high, with a meter, the rules that fired, and an AI explanation recommending a hold.
-3. **Approve and capture:**
-   1. Click **Approve order** on an order.
-   2. Click **Open buyer approval** and log in with your sandbox Personal account to approve the payment on PayPal.
-   3. Return to the dashboard and click **Retry capture**. The order shows "Payment captured".
-   4. Optionally, log in to the sandbox Business account to see the payment in its activity.
-4. **Learning from decisions:** approve a flagged order, then create the same order again. The score drops because that buyer country is now known, while the other signals still apply.
+1. On the **Orders** page, use **Typical order** or **Large order** to fill the form, then click **Create PayPal order**.
+2. Click **Open buyer checkout** and pay with a sandbox Personal account. The buyer and shipping countries come from that account/order, not from the form.
+3. Return to Seller Shield. The order is scored and appears under **Needs your decision**. Review the risk score, triggered rules, and recommendation.
+4. Choose **Approve order** or **Hold order**. Approval attempts payment capture. If it has not captured, follow the message shown on the dashboard; for a buyer-approval issue, approve the payment on PayPal and then use **Retry capture**.
+5. To try disputes, open a dispute on a captured sandbox payment using the sandbox buyer account, then open **Disputes** and click **Refresh from PayPal**. For a dispute awaiting your response, click **Build evidence**, review and edit the draft, then submit it. The generated tracking and chat are simulated demo data.
 
-[TEAMMATE: add a short walkthrough of the dispute flow here.]
+To clear locally saved orders, stop the server and run this in PowerShell from the project folder:
+
+```powershell
+Set-Content -Path .\data\orders.json -Value '[]'
+```
+
+Restart with `node server.js`. This clears Seller Shield's local records only; it does not delete PayPal sandbox transactions or disputes. The four sample history orders will still appear.
 
 ---
 
 ## Limitations
 
 - Sandbox only. No real money moves.
-- Buyer location, order history, and distance are simulated or approximate, as described above.
-- Orders are held in memory and are lost when the server restarts.
+- Sample sales history, dispute tracking, and chat are simulated; distance is approximate, as described above.
+- Orders are saved locally, not in a database. Clearing `data/orders.json` removes local order records, but not PayPal sandbox transactions.
 - A sandbox order must be captured within about 3 hours of creation.
-- The risk rules are hand-written heuristics and would need real data and tuning before any production use.
-- The AI gives suggestions only. It can be wrong, and a human decision is required before payment capture.
+- Risk rules are hand-written heuristics, not a trained fraud model, and need real data and evaluation before any production use.
+- AI output can be wrong. The seller must review and make all decisions.
+- Simulated tracking and chat are for demonstration only and must not be used as real-world dispute evidence.
 
 ## Troubleshooting
 
-- **Orders show "(AI was unavailable)":** check the terminal for lines starting with `[ai]`. Common causes are a wrong `GEMINI_MODEL`, a missing key, or a rate limit.
-- **Capture says it is waiting for the buyer:** open the buyer approval link, approve with the sandbox Personal account, then click **Retry capture**.
+- **Orders show "Rule-based summary (AI was unavailable)":** check the terminal for lines starting with `[ai]`. Common causes are a wrong `GEMINI_MODEL`, missing/invalid key, or a rate limit.
+- **An order is waiting for buyer payment:** open the buyer checkout link and approve it with the sandbox Personal account.
+- **Capture says it is waiting for the buyer:** complete buyer approval on PayPal, then click **Retry capture**.
 - **Capture status is pending:** turn off Payment Review on the sandbox Business account.
 - **Port already in use:** another copy of the server is running. Stop it and start again.
 
